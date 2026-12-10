@@ -26,6 +26,10 @@ import {
   Ruler,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
+import {
+  NEAREST_X_PER_DATASET_MODE,
+  registerChartInteractionModes,
+} from "./utils/chartInteraction";
 
 // Register ChartJS components
 ChartJS.register(
@@ -38,6 +42,7 @@ ChartJS.register(
   Legend,
   Filler,
 );
+registerChartInteractionModes();
 
 const ProcessMode = () => {
   const navigate = useNavigate();
@@ -1135,7 +1140,7 @@ const ProcessMode = () => {
     },
     interaction: {
       intersect: false,
-      mode: "index",
+      mode: NEAREST_X_PER_DATASET_MODE,
     },
     plugins: {
       // legend: {
@@ -1170,7 +1175,7 @@ const ProcessMode = () => {
       },
       
       tooltip: {
-        mode: "index",
+        mode: NEAREST_X_PER_DATASET_MODE,
         intersect: false,
         backgroundColor: "rgba(0, 0, 0, 0.7)",
         titleColor: "#fff",

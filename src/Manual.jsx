@@ -15,6 +15,10 @@ import {
 } from 'chart.js';
 
 import clampIcon from "./assets/Clamp.png";
+import {
+  NEAREST_X_PER_DATASET_MODE,
+  registerChartInteractionModes,
+} from './utils/chartInteraction';
 
 // Register ChartJS components
 ChartJS.register(
@@ -27,6 +31,7 @@ ChartJS.register(
   Legend,
   Filler
 );
+registerChartInteractionModes();
 
 const Manual = () => {
   const navigate = useNavigate();
@@ -101,7 +106,7 @@ const Manual = () => {
     events: ['mousemove', 'mouseout', 'click', 'touchstart', 'touchmove'],
     interaction: {
       intersect: false,
-      mode: 'nearest',
+      mode: NEAREST_X_PER_DATASET_MODE,
       axis: 'x'
     },
     plugins: {
@@ -110,7 +115,7 @@ const Manual = () => {
       },
       tooltip: {
         enabled: true,
-        mode: 'nearest',
+        mode: NEAREST_X_PER_DATASET_MODE,
         intersect: false,
         backgroundColor: 'rgba(0, 0, 0, 0.75)',
         titleColor: '#fff',

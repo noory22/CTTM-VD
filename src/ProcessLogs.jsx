@@ -287,10 +287,93 @@ const ProcessLogs = () => {
       });
       URL.revokeObjectURL(blobUrl);
 
-      // Create high-resolution Canvas (1600 x 1100)
-      const canvas = document.createElement("canvas");
+      // Parse metadata and config details
+      const configData = selectedLog.configData || {};
+      const configName =
+        configData.configName ||
+        selectedLog.configName ||
+        selectedLog.displayName ||
+        "Unknown";
+      const pathLength = configData.pathlength || configData.pathLength || "--";
+      const thresholdForce = configData.thresholdForce || "--";
+      const insertionLength = configData.insertionLength || "--";
+      const retractionLength = configData.retractionLength || "--";
+
+      let parsedCurves = [];
+      if (configData.curveDistances) {
+        try {
+          const raw =
+            typeof configData.curveDistances === "string"
+              ? JSON.parse(configData.curveDistances)
+              : configData.curveDistances;
+          parsedCurves = Object.entries(raw)
+            .map(([label, dist]) => ({
+              label: String(label).startsWith("Curve") ? String(label) : `Curve ${label}`,
+              distance: parseFloat(dist),
+            }))
+            .filter((c) => !isNaN(c.distance))
+            .sort((a, b) => a.distance - b.distance);
+        } catch (e) {
+          console.error("Error parsing curve distances:", e);
+        }
+      }
+
+      const numberOfCurves =
+        configData.numberOfCurves && configData.numberOfCurves !== "--"
+          ? configData.numberOfCurves
+          : parsedCurves.length > 0
+          ? parsedCurves.length
+          : "--";
+
+      const curveItems =
+        parsedCurves.length > 0
+          ? parsedCurves.map((c) => `${c.label}: ${c.distance}mm`)
+          : ["None"];
+
+      // Pre-measure wrapped curve lines so canvas height fits all configured curves
       const canvasW = 1600;
-      const canvasH = 1100;
+      const contentStartX = 55;
+      const contentW = canvasW - contentStartX * 2;
+      const curvesInnerW = contentW - 24;
+      const curveFont = "bold 14px system-ui, -apple-system, sans-serif";
+
+      const measureCanvas = document.createElement("canvas");
+      const measureCtx = measureCanvas.getContext("2d");
+      if (!measureCtx) throw new Error("Could not initialize 2D canvas context");
+      measureCtx.font = curveFont;
+
+      const curveLines = [];
+      let currentLine = "";
+      curveItems.forEach((item, idx) => {
+        const suffix = idx < curveItems.length - 1 ? "," : "";
+        const token = `${item}${suffix}`;
+        const candidate = currentLine ? `${currentLine}  ${token}` : token;
+        if (currentLine && measureCtx.measureText(candidate).width > curvesInnerW) {
+          curveLines.push(currentLine);
+          currentLine = token;
+        } else {
+          currentLine = candidate;
+        }
+      });
+      if (currentLine) {
+        curveLines.push(currentLine);
+      }
+
+      const row1Y = 156;
+      const row1H = 74;
+      const curvesCardY = row1Y + row1H + 12;
+      const curveLineHeight = 22;
+      const curvesCardH = Math.max(66, 48 + (curveLines.length - 1) * curveLineHeight + 18);
+
+      const graphHeadingY = curvesCardY + curvesCardH + 34;
+      const chartCardY = graphHeadingY + 16;
+      const chartCardH = 700;
+      const footerSepY = chartCardY + chartCardH + 20;
+      const footerTextY = footerSepY + 24;
+      const canvasH = footerTextY + 54;
+
+      // Create high-resolution Canvas with dynamic height for all configured curves
+      const canvas = document.createElement("canvas");
       canvas.width = canvasW;
       canvas.height = canvasH;
       const ctx = canvas.getContext("2d");
@@ -340,49 +423,6 @@ const ProcessLogs = () => {
 
       // Main inner card container
       drawRoundRect(25, 25, canvasW - 50, canvasH - 50, 18, "#ffffff", "#e2e8f0", 2);
-
-      // Parse metadata and config details
-      const configData = selectedLog.configData || {};
-      const configName =
-        configData.configName ||
-        selectedLog.configName ||
-        selectedLog.displayName ||
-        "Unknown";
-      const pathLength = configData.pathlength || configData.pathLength || "--";
-      const thresholdForce = configData.thresholdForce || "--";
-      const insertionLength = configData.insertionLength || "--";
-      const retractionLength = configData.retractionLength || "--";
-
-      let parsedCurves = [];
-      if (configData.curveDistances) {
-        try {
-          const raw =
-            typeof configData.curveDistances === "string"
-              ? JSON.parse(configData.curveDistances)
-              : configData.curveDistances;
-          parsedCurves = Object.entries(raw)
-            .map(([label, dist]) => ({
-              label: String(label).startsWith("Curve") ? String(label) : `Curve ${label}`,
-              distance: parseFloat(dist),
-            }))
-            .filter((c) => !isNaN(c.distance))
-            .sort((a, b) => a.distance - b.distance);
-        } catch (e) {
-          console.error("Error parsing curve distances:", e);
-        }
-      }
-
-      const numberOfCurves =
-        configData.numberOfCurves && configData.numberOfCurves !== "--"
-          ? configData.numberOfCurves
-          : parsedCurves.length > 0
-          ? parsedCurves.length
-          : "--";
-
-      const curvesSummary =
-        parsedCurves.length > 0
-          ? parsedCurves.map((c) => `${c.label}: ${c.distance}mm`).join(", ")
-          : "None";
 
       const logDateTime = `${formatDate(selectedLog.date)} ${formatTime(selectedLog.date, selectedLog.time)}`;
 
@@ -467,29 +507,20 @@ const ProcessLogs = () => {
           bg: "#eef2ff",
           border: "#c7d2fe",
         },
-        {
-          label: `CURVES (${numberOfCurves})`,
-          value: curvesSummary,
-          accent: "#d97706",
-          bg: "#fffbeb",
-          border: "#fde68a",
-        },
       ];
 
-      const startX = 55;
-      const cardW = 236;
-      const cardH = 78;
       const gap = 14;
+      const cardW = (contentW - gap * (paramCards.length - 1)) / paramCards.length;
 
       paramCards.forEach((c, idx) => {
-        const cx = startX + idx * (cardW + gap);
-        drawRoundRect(cx, 156, cardW, cardH, 10, c.bg, c.border, 1.5);
-        drawRoundRect(cx, 156, cardW, 4, 3, c.accent, null);
+        const cx = contentStartX + idx * (cardW + gap);
+        drawRoundRect(cx, row1Y, cardW, row1H, 10, c.bg, c.border, 1.5);
+        drawRoundRect(cx, row1Y, cardW, 4, 3, c.accent, null);
 
         // Label
         ctx.fillStyle = "#64748b";
         ctx.font = "bold 11px system-ui, -apple-system, sans-serif";
-        ctx.fillText(c.label, cx + 12, 178);
+        ctx.fillText(c.label, cx + 12, row1Y + 22);
 
         // Value
         ctx.fillStyle = c.accent;
@@ -501,52 +532,66 @@ const ProcessLogs = () => {
           }
           valText += "...";
         }
-        ctx.fillText(valText, cx + 12, 210);
+        ctx.fillText(valText, cx + 12, row1Y + 52);
+      });
+
+      // Full-width Curves card displaying all configured curves across wrapped lines
+      drawRoundRect(contentStartX, curvesCardY, contentW, curvesCardH, 10, "#fffbeb", "#fde68a", 1.5);
+      drawRoundRect(contentStartX, curvesCardY, contentW, 4, 3, "#d97706", null);
+
+      ctx.fillStyle = "#64748b";
+      ctx.font = "bold 11px system-ui, -apple-system, sans-serif";
+      ctx.fillText(`CURVES (${numberOfCurves})`, contentStartX + 12, curvesCardY + 22);
+
+      ctx.fillStyle = "#d97706";
+      ctx.font = curveFont;
+      curveLines.forEach((line, lineIdx) => {
+        ctx.fillText(line, contentStartX + 12, curvesCardY + 48 + lineIdx * curveLineHeight);
       });
 
       // 3. Graph Analysis Section
       ctx.fillStyle = "#475569";
       ctx.font = "bold 12px system-ui, -apple-system, sans-serif";
-      ctx.fillText("FORCE VS DISTANCE ANALYSIS", 55, 272);
+      ctx.fillText("FORCE VS DISTANCE ANALYSIS", 55, graphHeadingY);
 
       // Legend in Header
       // Insertion legend
       ctx.fillStyle = "#3b82f6";
-      ctx.fillRect(canvasW - 460, 264, 26, 4);
+      ctx.fillRect(canvasW - 460, graphHeadingY - 8, 26, 4);
       ctx.fillStyle = "#334155";
       ctx.font = "bold 12px system-ui, -apple-system, sans-serif";
-      ctx.fillText("Insertion", canvasW - 425, 272);
+      ctx.fillText("Insertion", canvasW - 425, graphHeadingY);
 
       // Retraction legend
       ctx.fillStyle = "#ef4444";
-      ctx.fillRect(canvasW - 320, 264, 26, 4);
+      ctx.fillRect(canvasW - 320, graphHeadingY - 8, 26, 4);
       ctx.fillStyle = "#334155";
-      ctx.fillText("Retraction", canvasW - 285, 272);
+      ctx.fillText("Retraction", canvasW - 285, graphHeadingY);
 
       // Curves boundary legend
       ctx.strokeStyle = "#ef4444";
       ctx.lineWidth = 2;
       ctx.setLineDash([4, 4]);
       ctx.beginPath();
-      ctx.moveTo(canvasW - 170, 266);
-      ctx.lineTo(canvasW - 144, 266);
+      ctx.moveTo(canvasW - 170, graphHeadingY - 6);
+      ctx.lineTo(canvasW - 144, graphHeadingY - 6);
       ctx.stroke();
       ctx.setLineDash([]);
       ctx.fillStyle = "#334155";
-      ctx.fillText("Curves", canvasW - 135, 272);
+      ctx.fillText("Curves", canvasW - 135, graphHeadingY);
 
       // Chart background card
-      drawRoundRect(55, 288, 1490, 700, 12, "#ffffff", "#e2e8f0", 1);
+      drawRoundRect(55, chartCardY, 1490, chartCardH, 12, "#ffffff", "#e2e8f0", 1);
 
       // Draw SVG chart image
-      ctx.drawImage(chartImg, 65, 298, 1470, 680);
+      ctx.drawImage(chartImg, 65, chartCardY + 10, 1470, 680);
 
       // 4. Footer Section
       ctx.strokeStyle = "#e2e8f0";
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(55, 1008);
-      ctx.lineTo(canvasW - 55, 1008);
+      ctx.moveTo(55, footerSepY);
+      ctx.lineTo(canvasW - 55, footerSepY);
       ctx.stroke();
 
       ctx.fillStyle = "#94a3b8";
@@ -554,14 +599,14 @@ const ProcessLogs = () => {
       ctx.fillText(
         "CTTM Catheter Trackability Testing Machine • Revive Medical Technologies",
         55,
-        1032
+        footerTextY
       );
 
       ctx.textAlign = "right";
       ctx.fillText(
         "Process Verification Record • Graph Snapshot",
         canvasW - 55,
-        1032
+        footerTextY
       );
       ctx.textAlign = "left";
 
@@ -836,6 +881,95 @@ const ProcessLogs = () => {
   // Combine all data for statistics
   const getAllData = () => {
     return [...forwardData, ...backwardData];
+  };
+
+  /**
+   * Finds the force value in `seriesData` closest to `targetDistance` when
+   * `targetDistance` falls within the series' distance span (with small boundary tolerance).
+   */
+  const findNearestForceAtDistance = (seriesData, targetDistance) => {
+    if (!seriesData || seriesData.length === 0 || !Number.isFinite(targetDistance)) {
+      return null;
+    }
+
+    let minDist = Number.POSITIVE_INFINITY;
+    let maxDist = Number.NEGATIVE_INFINITY;
+    let nearestForce = null;
+    let bestDiff = Number.POSITIVE_INFINITY;
+
+    for (const point of seriesData) {
+      const d = Number(point.distance);
+      const f = Number(point.force);
+      if (!Number.isFinite(d) || !Number.isFinite(f)) continue;
+
+      if (d < minDist) minDist = d;
+      if (d > maxDist) maxDist = d;
+
+      const diff = Math.abs(d - targetDistance);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        nearestForce = f;
+      }
+    }
+
+    if (nearestForce === null) return null;
+
+    const tolerance = 0.5;
+    if (targetDistance < minDist - tolerance || targetDistance > maxDist + tolerance) {
+      return null;
+    }
+
+    return nearestForce;
+  };
+
+  const renderProcessLogTooltip = ({ active, payload, label }) => {
+    if (!active || label === undefined || label === null) return null;
+
+    const numericLabel = Number(label);
+    if (!Number.isFinite(numericLabel)) return null;
+
+    const insertionEntry = payload?.find((item) => item.name === "Insertion");
+    const retractionEntry = payload?.find((item) => item.name === "Retraction");
+
+    const insertionForce =
+      insertionEntry != null && Number.isFinite(Number(insertionEntry.value))
+        ? Number(insertionEntry.value)
+        : findNearestForceAtDistance(forwardData, numericLabel);
+
+    const retractionForce =
+      retractionEntry != null && Number.isFinite(Number(retractionEntry.value))
+        ? Number(retractionEntry.value)
+        : findNearestForceAtDistance(backwardData, numericLabel);
+
+    if (insertionForce === null && retractionForce === null) return null;
+
+    return (
+      <div
+        style={{
+          backgroundColor: "white",
+          border: "2px solid #e2e8f0",
+          borderRadius: "12px",
+          boxShadow: "0 10px 15px -3px rgba(0, 0, 0, 0.1)",
+          padding: "12px",
+        }}
+      >
+        <p className="text-sm font-semibold text-slate-800 mb-1.5">
+          {`Distance: ${label} mm`}
+        </p>
+        {insertionForce !== null && (
+          <div className="flex items-center gap-2 text-sm text-blue-600 font-medium">
+            <span className="w-2.5 h-2.5 rounded-full bg-blue-500 inline-block" />
+            <span>{`Insertion: ${insertionForce.toFixed(3)} mN`}</span>
+          </div>
+        )}
+        {retractionForce !== null && (
+          <div className="flex items-center gap-2 text-sm text-red-600 font-medium mt-1">
+            <span className="w-2.5 h-2.5 rounded-full bg-red-500 inline-block" />
+            <span>{`Retraction: ${retractionForce.toFixed(3)} mN`}</span>
+          </div>
+        )}
+      </div>
+    );
   };
 
   return (
@@ -1321,17 +1455,7 @@ const ProcessLogs = () => {
                           style: { fill: "#64748b", fontWeight: "bold" },
                         }}
                       />
-                      <Tooltip
-                        contentStyle={{
-                          backgroundColor: "white",
-                          border: "2px solid #e2e8f0",
-                          borderRadius: "12px",
-                          boxShadow: "0 10px 15px -3px rgba(0, 0, 0, 0.1)",
-                          padding: "12px",
-                        }}
-                        formatter={(value) => [`${value.toFixed(3)} mN`, "Force"]}
-                        labelFormatter={(label) => `Distance: ${label} mm`}
-                      />
+                      <Tooltip content={renderProcessLogTooltip} />
 
 
                       {renderCurveReferenceLines()}
@@ -1610,7 +1734,7 @@ const ProcessLogs = () => {
               </div>
             </div>
 
-            <div className="p-6 overflow-y-auto max-h-96">
+            <div className="p-6 overflow-y-auto max-h-[60vh]">
               <div className="space-y-4">
                 <div className="space-y-3">
                   <div className="flex items-start space-x-3">
@@ -1661,6 +1785,36 @@ const ProcessLogs = () => {
                     <p className="text-blue-800 text-sm lg:text-base">
                       Configuration details shown are exactly what was used
                       during the test, including curve distances if configured.
+                    </p>
+                  </div>
+
+                  <div className="flex items-start space-x-3">
+                    <div className="w-2 h-2 bg-blue-500 rounded-full mt-2 flex-shrink-0"></div>
+                    <p className="text-blue-800 text-sm lg:text-base">
+                      <span className="font-semibold">Capturing a Snapshot:</span>{" "}
+                      Select a log file and click the{" "}
+                      <span className="font-semibold">Camera</span> icon in the
+                      graph header to save a PNG report (
+                      <span className="font-mono text-xs bg-blue-50 px-1.5 py-0.5 rounded">
+                        &lt;ConfigName&gt;_Snapshot_&lt;Timestamp&gt;.png
+                      </span>
+                      ) to your <span className="font-semibold">Downloads</span>{" "}
+                      folder.
+                    </p>
+                  </div>
+
+                  <div className="flex items-start space-x-3">
+                    <div className="w-2 h-2 bg-blue-500 rounded-full mt-2 flex-shrink-0"></div>
+                    <p className="text-blue-800 text-sm lg:text-base">
+                      <span className="font-semibold">Reviewing Snapshots:</span>{" "}
+                      Open the saved PNG from <span className="font-semibold">Downloads</span>{" "}
+                      to review the log metadata,{" "}
+                      <span className="font-semibold">Test Configuration Parameters</span>{" "}
+                      (Configuration Name, Path Length, Threshold Force, Insertion
+                      Stroke, Retraction Stroke, and all configured{" "}
+                      <span className="font-semibold">Curve Distances</span>), and
+                      the Force vs Distance graph with Insertion, Retraction, and
+                      dashed Curve reference lines.
                     </p>
                   </div>
 

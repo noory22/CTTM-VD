@@ -219,8 +219,11 @@ const MainMenu = () => {
     };
   }, []);
 
+  const isOptionDisabled = (optionId) =>
+    emergencyActive && (optionId === 'load-config' || optionId === 'manual-mode' || optionId === 'settings');
+
   const handleOptionClick = async (option) => {
-    if (emergencyActive && (option.id === 'load-config' || option.id === 'manual-mode')) {
+    if (isOptionDisabled(option.id)) {
       return; // Do nothing if emergency is active for these options
     }
 
@@ -348,11 +351,11 @@ const MainMenu = () => {
                     onClick={() => handleOptionClick(option)}
                     onMouseEnter={() => setIsHovering(option.id)}
                     onMouseLeave={() => setIsHovering(null)}
-                    disabled={emergencyActive && (option.id === 'load-config' || option.id === 'manual-mode')}
+                    disabled={isOptionDisabled(option.id)}
                     style={{
                       animationDelay: `${index * 100}ms`,
-                      opacity: (emergencyActive && (option.id === 'load-config' || option.id === 'manual-mode')) ? 0.5 : 1,
-                      cursor: (emergencyActive && (option.id === 'load-config' || option.id === 'manual-mode')) ? 'not-allowed' : 'pointer'
+                      opacity: isOptionDisabled(option.id) ? 0.5 : 1,
+                      cursor: isOptionDisabled(option.id) ? 'not-allowed' : 'pointer'
                     }}
                   >
                     {/* Animated background gradient */}
