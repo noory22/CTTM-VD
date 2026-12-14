@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowLeft, ChevronLeft, ChevronRight, Power, RotateCw, Usb, AlertCircle, Check } from 'lucide-react';
+import { ArrowLeft, ChevronLeft, ChevronRight, Power, RotateCw, Usb, AlertCircle, Check, Scale } from 'lucide-react';
 import { Line } from 'react-chartjs-2';
 import {
   Chart as ChartJS,
@@ -38,6 +38,7 @@ const Manual = () => {
   const chartRef = useRef(null);
   const videoRef = useRef(null);
   const streamRef = useRef(null);
+  const isHomingRef = useRef(false);
   const [showConnectionError, setShowConnectionError] = useState(false);
   const [showHomingPrompt, setShowHomingPrompt] = useState(false);
   const [showPowerExitModal, setShowPowerExitModal] = useState(false);
@@ -50,6 +51,7 @@ const Manual = () => {
     insertion: false,
     retraction: false
   });
+  const [isTaring, setIsTaring] = useState(false);
 
   // Emergency button listener: immediately navigate to Main Menu
   useEffect(() => {
@@ -297,6 +299,8 @@ const Manual = () => {
         setCoilLLSStatus(false);
 
         // Reset all control states when disconnected
+        isHomingRef.current = false;
+        setIsTaring(false);
         setControls({
           homing: false,
           clamp: false,
@@ -348,6 +352,7 @@ const Manual = () => {
       setCoilLLSStatus(isLLSTrue);
 
       if (isLLSTrue) {
+        isHomingRef.current = false;
         setControls(prev => ({
           ...prev,
           homing: false,
@@ -413,6 +418,32 @@ const Manual = () => {
       .catch(error => {
         console.error('Connection check error:', error);
       });
+  };
+
+  // Handle Tare (single press, automatically turns off)
+  const handleTare = async () => {
+    if (isTaring) return;
+
+    try {
+      const status = await window.api.checkConnection();
+      if (!status.connected) {
+        alert('PLC is not connected. Please connect to PLC first.');
+        setShowConnectionError(true);
+        return;
+      }
+
+      setIsTaring(true);
+      const result = await window.api.manualTare();
+      if (!result || !result.success) {
+        throw new Error(result?.message || 'Tare operation failed');
+      }
+      console.log('Manual tare completed:', result);
+    } catch (error) {
+      console.error('Tare control error:', error.message);
+      setShowConnectionError(true);
+    } finally {
+      setIsTaring(false);
+    }
   };
 
   // Handle Insertion (Forward) - Toggle behavior based on PLC state
@@ -603,6 +634,7 @@ const Manual = () => {
         // Stop all movement before homing
         stopAllMovement();
 
+        isHomingRef.current = true;
         setGraphData([]);
         setControls(prev => ({ ...prev, homing: true }));
         setCatheterPosition(0);
@@ -612,6 +644,7 @@ const Manual = () => {
             if (result.success) {
               console.log('Homing initiated:', result);
             } else {
+              isHomingRef.current = false;
               setControls(prev => ({ ...prev, homing: false }));
               throw new Error(result.message || 'Homing failed');
             }
@@ -619,6 +652,7 @@ const Manual = () => {
           .catch(error => {
             console.error('Homing error:', error.message);
             setShowConnectionError(true);
+            isHomingRef.current = false;
             setControls(prev => ({ ...prev, homing: false }));
           });
       })
@@ -669,6 +703,10 @@ const Manual = () => {
               setCoilLLSStatus(newCoilLLSStatus);
 
               if (newCoilLLSStatus) {
+                if (isHomingRef.current) {
+                  isHomingRef.current = false;
+                  setGraphData([]);
+                }
                 setControls(prev => ({
                   ...prev,
                   homing: false,
@@ -677,31 +715,43 @@ const Manual = () => {
               }
             }
 
-            setGraphData(prev => {
-              const x = Number(data.manualDistance);
-              const y = Number(data.force_mN);
+            const isInsertionActive = Boolean(data.insertion);
+            const isRetractionActive = Boolean(data.retraction);
+            const isAtHome = Boolean(data.coilLLS);
 
-              if (isNaN(x) || isNaN(y)) return prev;
+            if (!isHomingRef.current && !(isAtHome && !isInsertionActive && !isRetractionActive)) {
+              setGraphData(prev => {
+                const x = Number(data.manualDistance);
+                const y = Number(data.force_mN);
 
-              let direction = "forward";
+                if (isNaN(x) || isNaN(y)) return prev;
 
-              if (prev.length > 0) {
-                const lastX = prev[prev.length - 1].manualDistance;
-                direction = x < lastX ? "backward" : "forward";
-              }
+                const lastPoint = prev.length > 0 ? prev[prev.length - 1] : null;
+                const isMoving = isInsertionActive || isRetractionActive;
 
-              const newPoint = {
-                manualDistance: x,
-                force: y,
-                direction,
-              };
+                if (!isMoving) {
+                  if (!lastPoint || x === lastPoint.manualDistance) {
+                    return prev;
+                  }
+                } else if (lastPoint && x === lastPoint.manualDistance && y === lastPoint.force) {
+                  return prev;
+                }
 
-              const updated = [...prev, newPoint];
+                let direction = "forward";
 
-              return updated.length > 200
-                ? updated.slice(updated.length - 200)
-                : updated;
-            });
+                if (lastPoint) {
+                  direction = x < lastPoint.manualDistance ? "backward" : "forward";
+                }
+
+                const newPoint = {
+                  manualDistance: x,
+                  force: y,
+                  direction,
+                };
+
+                return [...prev, newPoint];
+              });
+            }
           } else {
             setForce('--');
             setManualDistance('--');
@@ -834,6 +884,7 @@ const Manual = () => {
         stopAllMovement();
 
         // 2. Turn ON homing coil (COIL_HOME = 2001)
+        isHomingRef.current = true;
         setControls(prev => ({ ...prev, homing: true }));
         setGraphData([]);
         setCatheterPosition(0);
@@ -988,22 +1039,22 @@ const Manual = () => {
           </div>
         </div>
 
-        {/* Right Column: display: flex; flex-direction: column; gap: 12px; min-height: 0; */}
+        {/* Right Column: display: flex; flex-direction: column; gap: 8px; min-height: 0; */}
         <div
           style={{
             display: 'flex',
             flexDirection: 'column',
-            gap: '12px',
+            gap: '8px',
             minHeight: 0,
             height: '100%'
           }}
         >
-          {/* a) Top row: display: grid; grid-template-columns: 1fr 1fr; gap: 12px; flex: 1; min-height: 0 */}
+          {/* a) Top row: display: grid; grid-template-columns: 1fr 1fr; gap: 10px; flex: 1; min-height: 0 */}
           <div
             style={{
               display: 'grid',
               gridTemplateColumns: '1fr 1fr',
-              gap: '12px',
+              gap: '10px',
               flex: '1 1 0%',
               minHeight: 0
             }}
@@ -1011,29 +1062,29 @@ const Manual = () => {
             {/* Clamp Control Card */}
             <div
               className="bg-white border border-slate-200/90 rounded-2xl flex flex-col items-center justify-center text-center shadow-xs"
-              style={{ padding: '10px 14px', minHeight: 0, gap: '4px' }}
+              style={{ padding: '8px 12px', minHeight: 0, gap: '2px' }}
             >
               <div>
-                <h3 className="font-bold text-slate-900 text-[15px] leading-tight">Clamp control</h3>
-                <p className="text-[12px] text-slate-500 leading-tight mt-0.5">Toggle on/off</p>
+                <h3 className="font-bold text-slate-900 text-[14px] leading-tight">Clamp control</h3>
+                <p className="text-[11px] text-slate-500 leading-tight mt-0.5">Toggle on/off</p>
               </div>
 
               <button
                 onClick={handleClampToggle}
                 disabled={!connectionStatus.connected || controls.homing}
-                className={`rounded-full border flex items-center justify-center transition-all shadow-xs my-1 ${
+                className={`rounded-full border flex items-center justify-center transition-all shadow-xs my-0.5 ${
                   !connectionStatus.connected || controls.homing
                     ? 'bg-slate-50 border-slate-200 opacity-40 cursor-not-allowed'
                     : controls.clamp
                       ? 'border-purple-500 bg-purple-50 text-purple-600 ring-2 ring-purple-200'
                       : 'border-slate-300 bg-white hover:bg-slate-50 text-slate-700 active:scale-95'
                 }`}
-                style={{ width: 'clamp(48px, 9vh, 80px)', height: 'clamp(48px, 9vh, 80px)' }}
+                style={{ width: 'clamp(38px, 6.4vh, 60px)', height: 'clamp(38px, 6.4vh, 60px)' }}
               >
                 <img
                   src={clampIcon}
                   alt="Clamp"
-                  className={`w-5 h-5 sm:w-6 sm:h-6 object-contain transition-all ${
+                  className={`w-4 h-4 sm:w-5 sm:h-5 object-contain transition-all ${
                     controls.clamp ? 'brightness-90' : 'opacity-70'
                   }`}
                 />
@@ -1051,27 +1102,27 @@ const Manual = () => {
             {/* Homing Control Card */}
             <div
               className="bg-white border border-slate-200/90 rounded-2xl flex flex-col items-center justify-center text-center shadow-xs"
-              style={{ padding: '10px 14px', minHeight: 0, gap: '4px' }}
+              style={{ padding: '8px 12px', minHeight: 0, gap: '2px' }}
             >
               <div>
-                <h3 className="font-bold text-slate-900 text-[15px] leading-tight">Homing control</h3>
-                <p className="text-[12px] text-slate-500 leading-tight mt-0.5">Reset position</p>
+                <h3 className="font-bold text-slate-900 text-[14px] leading-tight">Homing control</h3>
+                <p className="text-[11px] text-slate-500 leading-tight mt-0.5">Reset position</p>
               </div>
 
               <button
                 onClick={resetCatheter}
                 disabled={isHomingButtonDisabled}
-                className={`rounded-full border flex items-center justify-center transition-all shadow-xs my-1 ${
+                className={`rounded-full border flex items-center justify-center transition-all shadow-xs my-0.5 ${
                   isHomingButtonDisabled
                     ? 'bg-slate-50 border-slate-200 opacity-40 cursor-not-allowed'
                     : controls.homing
                       ? 'border-blue-500 bg-blue-50 text-blue-600 ring-2 ring-blue-200'
                       : 'border-slate-300 bg-white hover:bg-slate-50 text-slate-700 active:scale-95'
                 }`}
-                style={{ width: 'clamp(48px, 9vh, 80px)', height: 'clamp(48px, 9vh, 80px)' }}
+                style={{ width: 'clamp(38px, 6.4vh, 60px)', height: 'clamp(38px, 6.4vh, 60px)' }}
               >
                 <RotateCw
-                  className={`w-5 h-5 sm:w-6 sm:h-6 text-slate-700 ${
+                  className={`w-4 h-4 sm:w-5 sm:h-5 text-slate-700 ${
                     controls.homing ? 'animate-spin text-blue-600' : ''
                   }`}
                 />
@@ -1087,21 +1138,60 @@ const Manual = () => {
             </div>
           </div>
 
-          {/* b) Movement Control Card: flex: 1; min-height: 0 */}
+          {/* b) Tare Control Card (above Movement control): flex: 0.85; min-height: 0 */}
           <div
             className="bg-white border border-slate-200/90 rounded-2xl flex flex-col items-center justify-center text-center shadow-xs"
             style={{
-              padding: '10px 14px',
-              flex: '1 1 0%',
+              padding: '8px 12px',
+              flex: '0.85 1 0%',
               minHeight: 0,
-              gap: '4px'
+              gap: '2px'
             }}
           >
             <div>
-              <h3 className="font-bold text-slate-900 text-[15px] leading-tight">Movement control</h3>
+              <h3 className="font-bold text-slate-900 text-[14px] leading-tight">Tare</h3>
             </div>
 
-            <div className="flex items-center justify-center space-x-4 my-1">
+            <button
+              onClick={handleTare}
+              disabled={!connectionStatus.connected || controls.homing || isTaring}
+              className={`rounded-full border flex items-center justify-center transition-all shadow-xs my-0.5 ${
+                !connectionStatus.connected || controls.homing
+                  ? 'bg-slate-50 border-slate-200 opacity-40 cursor-not-allowed'
+                  : isTaring
+                    ? 'border-emerald-500 bg-emerald-50 text-emerald-600 ring-2 ring-emerald-200 cursor-wait'
+                    : 'border-slate-300 bg-white hover:bg-slate-50 text-slate-700 active:scale-95'
+              }`}
+              style={{ width: 'clamp(36px, 5.8vh, 54px)', height: 'clamp(36px, 5.8vh, 54px)' }}
+              title="Tare Force Sensor"
+            >
+              <Scale className={`w-4 h-4 sm:w-5 sm:h-5 ${isTaring ? 'text-emerald-600 animate-pulse' : 'text-slate-700'}`} />
+            </button>
+
+            <span
+              className={`text-[11px] font-bold tracking-wider uppercase ${
+                isTaring ? 'text-emerald-600' : 'text-slate-700'
+              }`}
+            >
+              {isTaring ? 'TARING...' : 'READY'}
+            </span>
+          </div>
+
+          {/* c) Movement Control Card: flex: 1; min-height: 0 */}
+          <div
+            className="bg-white border border-slate-200/90 rounded-2xl flex flex-col items-center justify-center text-center shadow-xs"
+            style={{
+              padding: '8px 12px',
+              flex: '1 1 0%',
+              minHeight: 0,
+              gap: '2px'
+            }}
+          >
+            <div>
+              <h3 className="font-bold text-slate-900 text-[14px] leading-tight">Movement control</h3>
+            </div>
+
+            <div className="flex items-center justify-center space-x-4 my-0.5">
               {/* Retraction (Left Arrow) */}
               <button
                 onClick={handleRetraction}
@@ -1113,10 +1203,10 @@ const Manual = () => {
                       ? 'border-red-500 bg-red-50 text-red-600 ring-2 ring-red-200'
                       : 'border-slate-300 bg-white hover:bg-slate-50 text-slate-700 active:scale-95'
                 }`}
-                style={{ width: 'clamp(48px, 9vh, 80px)', height: 'clamp(48px, 9vh, 80px)' }}
+                style={{ width: 'clamp(38px, 6.4vh, 60px)', height: 'clamp(38px, 6.4vh, 60px)' }}
                 title="Retract Backward"
               >
-                <ChevronLeft className="w-6 h-6 stroke-[2.2]" />
+                <ChevronLeft className="w-5 h-5 stroke-[2.2]" />
               </button>
 
               {/* Insertion (Right Arrow) */}
@@ -1130,10 +1220,10 @@ const Manual = () => {
                       ? 'border-blue-500 bg-blue-50 text-blue-600 ring-2 ring-blue-200'
                       : 'border-slate-300 bg-white hover:bg-slate-50 text-slate-700 active:scale-95'
                 }`}
-                style={{ width: 'clamp(48px, 9vh, 80px)', height: 'clamp(48px, 9vh, 80px)' }}
+                style={{ width: 'clamp(38px, 6.4vh, 60px)', height: 'clamp(38px, 6.4vh, 60px)' }}
                 title="Insert Forward"
               >
-                <ChevronRight className="w-6 h-6 stroke-[2.2]" />
+                <ChevronRight className="w-5 h-5 stroke-[2.2]" />
               </button>
             </div>
 
@@ -1150,11 +1240,11 @@ const Manual = () => {
             </span>
           </div>
 
-          {/* c) Force / Distance Stats Card: flex: 0 0 auto */}
+          {/* d) Force / Distance Stats Card: flex: 0 0 auto */}
           <div
             className="bg-white border border-slate-200/90 rounded-2xl grid grid-cols-2 divide-x divide-slate-200 items-center shadow-xs"
             style={{
-              padding: '10px 14px',
+              padding: '8px 14px',
               flex: '0 0 auto'
             }}
           >

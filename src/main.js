@@ -123,6 +123,7 @@ const REG_MANUAL_DISTANCE = 6550; // D550 — 2 registers (32-bit float)
 const COIL_CALIB_NORMAL = 2400;    // M400 Normal
 const COIL_CALIB_TARE = 2401;      // M401 Tare / Tear
 const COIL_CALIB_CALIBRATE = 2402; // M402 Calibrate
+const COIL_MANUAL_TARE = 2403;     // M403 Manual Tare
 
 const REG_PLC_REALTIME = 0;        // R0 PLC Real-time value
 const REG_RAW_FORCE = 1;           // R1 Raw Force value
@@ -1249,6 +1250,7 @@ ipcMain.handle("manual", async () => {
     await client.writeCoil(COIL_RET, false);
     await client.writeCoil(COIL_INSERTION, false);
     await client.writeCoil(COIL_CLAMP, false);
+    await client.writeCoil(COIL_MANUAL_TARE, false);
     return { manualModeActivated: true };
   });
 });
@@ -1354,12 +1356,26 @@ ipcMain.handle("disable-manual-mode", async () => {
     await client.writeCoil(COIL_RET, false);
     await client.writeCoil(COIL_INSERTION, false);
     await client.writeCoil(COIL_CLAMP, false);
+    await client.writeCoil(COIL_MANUAL_TARE, false);
 
     return { manualModeDisabled: true };
   });
 });
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+ipcMain.handle("manual-tare", async () => {
+  return await safeExecute("MANUAL-TARE", async () => {
+    if (!isConnected) throw new Error("Modbus not connected");
+
+    await client.writeCoil(COIL_MANUAL, true);
+    await client.writeCoil(COIL_MANUAL_TARE, true);
+    await delay(500);
+    await client.writeCoil(COIL_MANUAL_TARE, false);
+
+    return { tareCompleted: true };
+  });
+});
 
 // Calibration: Set Mode (Normal = M10, Tare = M11, Calibrate = M12)
 // Ensures mutual exclusion: turns OFF other 2 coils before turning ON selected coil

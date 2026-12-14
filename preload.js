@@ -22,6 +22,7 @@ contextBridge.exposeInMainWorld("api", {
   clamp: () => ipcRenderer.invoke("clamp"),
   insertion: () => ipcRenderer.invoke("insertion"),
   ret: () => ipcRenderer.invoke("ret"),
+  manualTare: () => ipcRenderer.invoke("manual-tare"),
   disableManualMode: () => ipcRenderer.invoke('disable-manual-mode'),
   // ============= CSV LOGGING =============
   startCSV: (config) => ipcRenderer.invoke("csv-start", config),
