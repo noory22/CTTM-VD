@@ -47,6 +47,7 @@ contextBridge.exposeInMainWorld("api", {
   reconnect: () => ipcRenderer.invoke("reconnect"),
   checkEmergencyStatus: () => ipcRenderer.invoke("check-emergency-status"),
   checkPowerStatus: () => ipcRenderer.invoke("check-power-status"),
+  closeApp: (options) => ipcRenderer.invoke("close-app", options),
 
   // ============= AUTO-UPDATE API =============
   checkForUpdates: () => ipcRenderer.invoke("check-for-updates"),
@@ -90,6 +91,11 @@ ipcRenderer.on('power-status', (event, status) => {
   window.dispatchEvent(new CustomEvent('power-status-change', {
     detail: status
   }));
+});
+
+// Listen for window close requests from main process
+ipcRenderer.on('app-close-requested', () => {
+  window.dispatchEvent(new CustomEvent('app-close-requested'));
 });
 
 // Listen for update status updates

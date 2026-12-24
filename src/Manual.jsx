@@ -15,6 +15,7 @@ import {
 } from 'chart.js';
 
 import clampIcon from "./assets/Clamp.png";
+import CloseConfirmModal from './components/CloseConfirmModal';
 import {
   NEAREST_X_PER_DATASET_MODE,
   registerChartInteractionModes,
@@ -42,6 +43,8 @@ const Manual = () => {
   const [showConnectionError, setShowConnectionError] = useState(false);
   const [showHomingPrompt, setShowHomingPrompt] = useState(false);
   const [showPowerExitModal, setShowPowerExitModal] = useState(false);
+  const [showCloseConfirmModal, setShowCloseConfirmModal] = useState(false);
+  const [isClosingReset, setIsClosingReset] = useState(false);
   const [force, setForce] = useState('--');
   const [cameraError, setCameraError] = useState(false);
   const [cameraLoading, setCameraLoading] = useState(true);
@@ -78,6 +81,18 @@ const Manual = () => {
       window.removeEventListener("emergency-status-change", handleEmergencyStatus);
     };
   }, [navigate]);
+
+  // Intercept window close button (X) to confirm and reset manual process
+  useEffect(() => {
+    const handleAppCloseRequest = () => {
+      setShowCloseConfirmModal(true);
+    };
+
+    window.addEventListener("app-close-requested", handleAppCloseRequest);
+    return () => {
+      window.removeEventListener("app-close-requested", handleAppCloseRequest);
+    };
+  }, []);
 
   const [manualDistance, setManualDistance] = useState('--');
   const [graphData, setGraphData] = useState([]);
@@ -864,6 +879,43 @@ const Manual = () => {
     disableManualMode();
   };
 
+  const handleConfirmClose = async () => {
+    setIsClosingReset(true);
+    try {
+      const status = await window.api.checkConnection().catch(() => ({ connected: false }));
+      if (status.connected) {
+        stopAllMovement();
+        setGraphData([]);
+        setCatheterPosition(0);
+        await window.api.disableManualMode().catch((err) => console.error('Disable error:', err));
+
+        let isHomed = coilLLSStatus;
+        try {
+          const data = await window.api.readData();
+          if (data && data.success && data.coilLLS !== undefined) {
+            isHomed = Boolean(data.coilLLS);
+            setCoilLLSStatus(isHomed);
+          }
+        } catch (err) {
+          console.warn("Could not read immediate PLC data, using last known state:", err);
+        }
+
+        if (!isHomed) {
+          isHomingRef.current = true;
+          setControls(prev => ({ ...prev, homing: true }));
+          await window.api.home().catch((err) => console.error('Error initiating homing:', err));
+        }
+      }
+      await window.api.closeApp();
+    } catch (error) {
+      console.error("Failed to reset and close Manual Mode:", error);
+      await window.api.closeApp().catch(() => window.close());
+    } finally {
+      setIsClosingReset(false);
+      setShowCloseConfirmModal(false);
+    }
+  };
+
   const handlePowerButton = async () => {
     try {
       // Verify latest home status (COIL_LLS / X1 bit)
@@ -897,7 +949,7 @@ const Manual = () => {
         const confirmed = window.confirm("Are you sure you want to exit?");
         if (confirmed) {
           handleExit();
-          window.close();
+          window.api.closeApp();
         }
       }
     } catch (error) {
@@ -905,7 +957,7 @@ const Manual = () => {
       const confirmed = window.confirm("Are you sure you want to exit?");
       if (confirmed) {
         handleExit();
-        window.close();
+        window.api.closeApp();
       }
     }
   };
@@ -1361,7 +1413,7 @@ const Manual = () => {
                 onClick={() => {
                   setShowPowerExitModal(false);
                   handleExit();
-                  window.close();
+                  window.api.closeApp();
                 }}
                 className="w-full px-4 py-2.5 bg-red-600 hover:bg-red-700 text-white font-medium rounded-xl transition-colors flex items-center justify-center space-x-2"
               >
@@ -1379,6 +1431,13 @@ const Manual = () => {
           </div>
         </div>
       )}
+
+      <CloseConfirmModal
+        isOpen={showCloseConfirmModal}
+        isResetting={isClosingReset}
+        onConfirm={handleConfirmClose}
+        onCancel={() => setShowCloseConfirmModal(false)}
+      />
     </div>
   );
 };

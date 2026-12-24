@@ -58,7 +58,11 @@ const SafetyAlert = ({ children }) => {
     };
 
     const handleExitApp = () => {
-        window.close(); // Or a custom IPC if needed
+        if (window.api?.closeApp) {
+            window.api.closeApp();
+        } else {
+            window.close();
+        }
     };
 
     return (

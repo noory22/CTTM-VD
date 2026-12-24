@@ -14,6 +14,8 @@ const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged;
 const MAIN_WINDOW_VITE_DEV_SERVER_URL = !app.isPackaged ? 'http://localhost:5173' : null;
 
 let mainWindow;
+let bypassClosePrompt = false;
+let skipHomeOnClose = false;
 // ============================
 // AUTO-UPDATER CONFIGURATION
 // ============================
@@ -690,6 +692,22 @@ function createWindow() {
       return; // Allow close if already completed homing
     }
 
+    if (!bypassClosePrompt && mainWindow && !mainWindow.isDestroyed()) {
+      const currentUrl = mainWindow.webContents.getURL();
+      const isProtectedMode =
+        currentUrl.includes('#/process-mode') || currentUrl.includes('#/manual-mode');
+
+      if (isProtectedMode) {
+        event.preventDefault();
+        mainWindow.webContents.send('app-close-requested');
+        return;
+      }
+    }
+
+    const shouldSkipHomeCoil = skipHomeOnClose;
+    bypassClosePrompt = false;
+    skipHomeOnClose = false;
+
     // Check if machine is away from home (COIL_LLS / X1 is false) and connected
     if (isConnected && !plcState.coilLLS) {
       event.preventDefault();
@@ -700,13 +718,17 @@ function createWindow() {
         mainWindow.hide();
       } catch (e) {}
 
-      console.log("⏳ Application closing: Machine is not at home position (X1 bit is OFF). Triggering homing before exit...");
+      if (!shouldSkipHomeCoil) {
+        console.log("⏳ Application closing: Machine is not at home position (X1 bit is OFF). Triggering homing before exit...");
 
-      try {
-        await client.writeCoil(COIL_HOME, true);
-        console.log("✅ Homing coil (COIL_HOME) turned ON for exit shutdown");
-      } catch (err) {
-        console.error("Failed to turn on homing coil during close:", err.message);
+        try {
+          await client.writeCoil(COIL_HOME, true);
+          console.log("✅ Homing coil (COIL_HOME) turned ON for exit shutdown");
+        } catch (err) {
+          console.error("Failed to turn on homing coil during close:", err.message);
+        }
+      } else {
+        console.log("⏳ Application closing: Process reset triggered. Waiting for machine to reach home position (X1 bit)...");
       }
 
       // Keep polling until machine reaches home position (COIL_LLS is true) or timeout
@@ -1154,6 +1176,15 @@ ipcMain.handle("check-emergency-status", async () => {
 
 ipcMain.handle("check-power-status", async () => {
   return { active: lastPowState };
+});
+
+ipcMain.handle("close-app", async (event, options = {}) => {
+  bypassClosePrompt = true;
+  skipHomeOnClose = Boolean(options?.skipHomeCoil);
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.close();
+  }
+  return { success: true };
 });
 
 ipcMain.handle("home", async () => {

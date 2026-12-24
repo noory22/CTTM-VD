@@ -26,6 +26,7 @@ import {
   Ruler,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
+import CloseConfirmModal from "./components/CloseConfirmModal";
 import {
   NEAREST_X_PER_DATASET_MODE,
   registerChartInteractionModes,
@@ -98,6 +99,8 @@ const ProcessMode = () => {
   const [isRetractionPaused, setIsRetractionPaused] = useState(false);
   const [isRetractionCompleted, setIsRetractionCompleted] = useState(false);
   const [showForceLimitAlert, setShowForceLimitAlert] = useState(false);
+  const [showCloseConfirmModal, setShowCloseConfirmModal] = useState(false);
+  const [isClosingReset, setIsClosingReset] = useState(false);
 
   const [isLogging, setIsLogging] = useState(false);
   const lastLoggedDataRef = useRef({ direction: null, time: null, distance: null, force: null });
@@ -157,6 +160,18 @@ const ProcessMode = () => {
       window.removeEventListener("emergency-status-change", handleEmergencyStatus);
     };
   }, [navigate]);
+
+  // Intercept window close button (X) to confirm and reset process
+  useEffect(() => {
+    const handleAppCloseRequest = () => {
+      setShowCloseConfirmModal(true);
+    };
+
+    window.addEventListener("app-close-requested", handleAppCloseRequest);
+    return () => {
+      window.removeEventListener("app-close-requested", handleAppCloseRequest);
+    };
+  }, []);
 
   //-------------------------------------------------------------------------//
   // NEW: COIL_LLS Monitoring - Continuously monitor COIL_LLS status
@@ -1116,9 +1131,25 @@ const ProcessMode = () => {
   };
 
   const shouldDisablePowerButton = () => {
-    if (isHoming || sensorData.status === "HOMING") return true;
-    if (isRetractionCompleted) return false; // Enable power button when retraction is completed
-    return sensorData.status !== "READY";
+    return isClosingReset;
+  };
+
+  const handleConfirmClose = async () => {
+    setIsClosingReset(true);
+    try {
+      if (isProcessRunning || isRetractionActive) {
+        await window.api.stop().catch((err) => console.error("Failed to stop before close:", err));
+      }
+      await stopCsvLogging();
+      await handleReset();
+      await window.api.closeApp({ skipHomeCoil: true });
+    } catch (error) {
+      console.error("Failed to reset and close Process Mode:", error);
+      await window.api.closeApp().catch(() => window.close());
+    } finally {
+      setIsClosingReset(false);
+      setShowCloseConfirmModal(false);
+    }
   };
 
   // NEW: Helper function to get COIL_LLS status display
@@ -1382,6 +1413,13 @@ const ProcessMode = () => {
 
   return (
     <div className="min-h-screen h-screen bg-linear-to-br from-gray-50 to-blue-50 text-gray-900 overflow-hidden flex flex-col">
+      <CloseConfirmModal
+        isOpen={showCloseConfirmModal}
+        isResetting={isClosingReset}
+        onConfirm={handleConfirmClose}
+        onCancel={() => setShowCloseConfirmModal(false)}
+      />
+
       {/* Force Limit Alert Modal */}
       {showForceLimitAlert && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-md z-100 flex items-center justify-center p-4">
@@ -1901,14 +1939,7 @@ const ProcessMode = () => {
               </button>
 
               <button
-                onClick={() => {
-                  const confirmed = window.confirm(
-                    "Are you sure you want to exit?",
-                  );
-                  if (confirmed) {
-                    window.close();
-                  }
-                }}
+                onClick={() => setShowCloseConfirmModal(true)}
                 disabled={shouldDisablePowerButton()}
                 className={`group rounded-xl lg:rounded-2xl w-10 h-10 sm:w-12 sm:h-12 lg:w-14 lg:h-14 flex items-center justify-center transition-all duration-300 shadow-lg border ${shouldDisablePowerButton()
                     ? "bg-gray-200 cursor-not-allowed text-gray-400 border-gray-300"
