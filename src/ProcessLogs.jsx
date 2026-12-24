@@ -30,6 +30,7 @@ import {
   ReferenceLine,
 } from "recharts";
 import { useNavigate } from "react-router-dom";
+import { extractFullMotionData } from "./utils/processLogData";
 
 const ProcessLogs = () => {
   const navigate = useNavigate();
@@ -166,21 +167,10 @@ const ProcessLogs = () => {
         .map(escapeCsv)
         .join(",");
 
-      const rawDataPoints = [
+      const dataPoints = [
         ...forwardPts.map((p) => ({ ...p, direction: "Insertion" })),
         ...backwardPts.map((p) => ({ ...p, direction: "Retraction" })),
       ];
-
-      // Filter out consecutive duplicate rows (same direction, distance, and force)
-      const dataPoints = rawDataPoints.filter((p, idx, arr) => {
-        if (idx === 0) return true;
-        const prev = arr[idx - 1];
-        const distA = typeof p.distance === "number" ? p.distance.toFixed(2) : p.distance;
-        const distB = typeof prev.distance === "number" ? prev.distance.toFixed(2) : prev.distance;
-        const forceA = typeof p.force === "number" ? p.force.toFixed(2) : p.force;
-        const forceB = typeof prev.force === "number" ? prev.force.toFixed(2) : prev.force;
-        return p.direction !== prev.direction || distA !== distB || forceA !== forceB;
-      });
 
       const dataRows = dataPoints
         .map((p) => {
@@ -663,57 +653,6 @@ const ProcessLogs = () => {
     } finally {
       setIsLoading(false);
     }
-  };
-
-  const extractFullMotionData = (rawData, maxDistanceStr) => {
-    if (!rawData || rawData.length === 0) return { forwardData: [], backwardData: [] };
-
-    // Use provided maxDistance or default to finding the peak
-    let maxDistance;
-    if (maxDistanceStr && maxDistanceStr !== "--") {
-      maxDistance = parseFloat(maxDistanceStr);
-    } else {
-      // Find the maximum distance in the data
-      maxDistance = Math.max(...rawData.map(d => parseFloat(d.distance)));
-    }
-
-    // Sort by time order (assuming rawData is already in sequence)
-    const sorted = [...rawData];
-    let forward = [];
-    let backward = [];
-    let reachedMax = false;
-    let lastDistance = -1;
-
-    for (let i = 0; i < sorted.length; i++) {
-      const d = parseFloat(sorted[i].distance);
-
-      if (!reachedMax) {
-        forward.push({
-          ...sorted[i],
-          distance: d,
-          force: parseFloat(sorted[i].force)
-        });
-        // Check if we've reached near the maximum distance
-        if (d >= maxDistance - 0.5) { // Small tolerance
-          reachedMax = true;
-        }
-      } else {
-        // Now in retraction phase
-        if (d <= lastDistance) {
-          backward.push({
-            ...sorted[i],
-            distance: d,
-            force: parseFloat(sorted[i].force)
-          });
-        }
-      }
-      lastDistance = d;
-    }
-
-    console.log("Forward count:", forward.length);
-    console.log("Backward count:", backward.length);
-    console.log("Max distance:", maxDistance);
-    return { forwardData: forward, backwardData: backward };
   };
 
   const handleLogSelection = async (log) => {
@@ -1437,7 +1376,7 @@ const ProcessLogs = () => {
                       <XAxis
                         dataKey="distance"
                         type="number"
-                        domain={[0, 'dataMax']}
+                        domain={[(dataMin) => Math.min(0, dataMin), 'dataMax']}
                         stroke="#64748b"
                         label={{
                           value: "Distance (mm)",

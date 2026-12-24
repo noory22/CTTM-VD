@@ -31,6 +31,7 @@ import {
   NEAREST_X_PER_DATASET_MODE,
   registerChartInteractionModes,
 } from "./utils/chartInteraction";
+import { roundTo2, shouldReplaceForce } from "./utils/processLogData";
 
 // Register ChartJS components
 ChartJS.register(
@@ -103,6 +104,8 @@ const ProcessMode = () => {
   const [isClosingReset, setIsClosingReset] = useState(false);
 
   const [isLogging, setIsLogging] = useState(false);
+  const isLoggingRef = useRef(false);
+  const loggedSampleMapRef = useRef(new Map());
   const lastLoggedDataRef = useRef({ direction: null, time: null, distance: null, force: null });
 
   const [screenSize, setScreenSize] = useState({
@@ -138,6 +141,7 @@ const ProcessMode = () => {
         const emerStatus = await window.api.checkEmergencyStatus();
         if (emerStatus?.active) {
           window.api.stopCSV().catch(() => {});
+          isLoggingRef.current = false;
           setIsLogging(false);
           navigate("/", { replace: true });
         }
@@ -150,6 +154,7 @@ const ProcessMode = () => {
     const handleEmergencyStatus = (event) => {
       if (event.detail === true) {
         window.api.stopCSV().catch(() => {});
+        isLoggingRef.current = false;
         setIsLogging(false);
         navigate("/", { replace: true });
       }
@@ -378,6 +383,8 @@ const ProcessMode = () => {
             }
           }
 
+          let retractionJustCompleted = false;
+
           // Check if retraction is completed (distance = 0)
           if (
             isRetractionActive &&
@@ -392,6 +399,15 @@ const ProcessMode = () => {
 
             if (!isNaN(currentDistance) && Math.round(currentDistance) === 0) {
               console.log("✅✅✅ RETRACTION COMPLETED! Distance = 0mm");
+              retractionJustCompleted = true;
+
+              const finalDist = roundTo2(data.distance);
+              const finalForce = roundTo2(data.force_mN);
+              if (finalDist !== null && finalForce !== null) {
+                const finalTime = parseFloat(((Date.now() - startTimeRef.current) / 1000).toFixed(1));
+                await recordProcessSample(finalTime, finalDist, finalForce, true);
+              }
+
               setIsRetractionCompleted(true);
               setIsRetractionActive(false);
               setIsRetractionEnabled(false);
@@ -408,14 +424,15 @@ const ProcessMode = () => {
                 setSensorData((prev) => ({ ...prev, status: "READY" }));
               }
 
-              // Clear chart data
+              // Clear chart data and sample map
+              loggedSampleMapRef.current.clear();
               setChartData([]);
 
               // Clear reached curves
               setReachedCurves({});
 
               // Stop CSV logging
-              stopCsvLogging();
+              await stopCsvLogging();
 
               console.log(
                 "🔄 Retraction cycle completed processing finished",
@@ -424,41 +441,33 @@ const ProcessMode = () => {
           }
 
           if (
-            isProcessRunning ||
-            sensorData.status === "PAUSED" ||
-            sensorData.status === "RETRACTION PAUSED"
-          ) {
-            const currentTime = (Date.now() - startTimeRef.current) / 1000;
-            const timeFormatted = parseFloat(currentTime.toFixed(1));
-
-            const isRetractionMovement = Boolean(
-              isRetractionActive ||
-              sensorData.status === "RETRACTION" ||
-              sensorData.status === "RETRACTION PAUSED"
-            );
-
-            setChartData((prev) => {
-              const newDataPoint = {
-                time: timeFormatted,
-                distance: parseFloat(data.distance) || 0,
-                force: parseFloat(data.force_mN) || 0,
-                type: isRetractionMovement ? "retraction" : "insertion",
-              };
-
-              const newData = [...prev, newDataPoint];
-              return newData;
-            });
-          }
-
-          if (
+            !retractionJustCompleted &&
             (isProcessRunning || isRetractionActive) &&
             !isPaused &&
             !isRetractionPaused &&
             data.distance !== "--" &&
             data.force_mN !== "--"
           ) {
-            const currentTime = (Date.now() - startTimeRef.current) / 1000;
-            logSensorData(currentTime.toFixed(1), data.distance, data.force_mN);
+            const distNorm = roundTo2(data.distance);
+            const forceNorm = roundTo2(data.force_mN);
+
+            if (distNorm !== null && forceNorm !== null) {
+              const currentTime = (Date.now() - startTimeRef.current) / 1000;
+              const timeFormatted = parseFloat(currentTime.toFixed(1));
+
+              const isRetractionMovement = Boolean(
+                isRetractionActive ||
+                sensorData.status === "RETRACTION" ||
+                sensorData.status === "RETRACTION PAUSED"
+              );
+
+              await recordProcessSample(
+                timeFormatted,
+                distNorm,
+                forceNorm,
+                isRetractionMovement,
+              );
+            }
           }
         } else if (data && !data.success) {
           setReadData((prev) => ({
@@ -548,29 +557,34 @@ const ProcessMode = () => {
   const startCsvLogging = async () => {
     if (!selectedConfig) {
       console.error("No configuration selected for logging");
-      return;
+      return false;
     }
 
     try {
       console.log("🟡 Starting CSV logging with config:", selectedConfig);
       const result = await window.api.startCSV(selectedConfig);
       if (result.success) {
+        isLoggingRef.current = true;
         setIsLogging(true);
         console.log("✅ CSV logging started:", result.fileName);
         lastLoggedDataRef.current = { direction: null, time: null, distance: null, force: null };
+        return true;
       } else {
         console.error("❌ Failed to start CSV logging:", result.error);
+        return false;
       }
     } catch (error) {
       console.error("❌ Error starting CSV logging:", error);
+      return false;
     }
   };
 
   const stopCsvLogging = async () => {
-    if (isLogging) {
+    if (isLoggingRef.current || isLogging) {
       try {
         const result = await window.api.stopCSV();
         if (result.success) {
+          isLoggingRef.current = false;
           setIsLogging(false);
           console.log("🟡 CSV logging stopped:", result.fileName);
         }
@@ -580,15 +594,19 @@ const ProcessMode = () => {
     }
   };
 
-  const logSensorData = async (time, distance, force) => {
+  const logSensorData = async (time, distance, force, directionOverride = null) => {
+    if (!isLoggingRef.current) {
+      return;
+    }
+
     const timeNum = parseFloat(time);
-    const distNum = parseFloat(distance);
-    const forceNum = parseFloat(force);
+    const distNum = roundTo2(distance);
+    const forceNum = roundTo2(force);
 
     if (
       isNaN(timeNum) ||
-      isNaN(distNum) ||
-      isNaN(forceNum) ||
+      distNum === null ||
+      forceNum === null ||
       distance === "--" ||
       force === "--"
     ) {
@@ -600,20 +618,12 @@ const ProcessMode = () => {
       sensorData.status === "RETRACTION" ||
       sensorData.status === "RETRACTION PAUSED"
     );
-    const direction = isRetractionMovement ? "retraction" : "insertion";
-
-    // Deduplicate: Skip logging if direction, distance, and force are identical to the last logged row
-    if (
-      lastLoggedDataRef.current.direction === direction &&
-      lastLoggedDataRef.current.distance === distNum &&
-      lastLoggedDataRef.current.force === forceNum
-    ) {
-      return;
-    }
+    const direction =
+      directionOverride || (isRetractionMovement ? "Retraction" : "Insertion");
 
     try {
       console.log(
-        `📊 ATTEMPTING LOG: Direction=${direction}, Distance=${distNum}mm, Force=${forceNum}mN, isLogging=${isLogging}`,
+        `📊 ATTEMPTING LOG: Direction=${direction}, Distance=${distNum}mm, Force=${forceNum}mN, isLogging=${isLoggingRef.current}`,
       );
 
       // Send data with config included
@@ -622,6 +632,7 @@ const ProcessMode = () => {
           distance: distNum,
           force_mN: forceNum,
           temperature: 0,
+          direction,
         },
         config: selectedConfig, // Make sure config is included
       });
@@ -637,6 +648,39 @@ const ProcessMode = () => {
       );
     } catch (error) {
       console.error("❌ Error logging sensor data:", error);
+    }
+  };
+
+  const recordProcessSample = async (
+    timeFormatted,
+    distNorm,
+    forceNorm,
+    isRetractionMovement,
+  ) => {
+    const type = isRetractionMovement ? "retraction" : "insertion";
+    const direction = isRetractionMovement ? "Retraction" : "Insertion";
+    const key = `${type}:${distNorm.toFixed(2)}`;
+    const existing = loggedSampleMapRef.current.get(key);
+
+    if (!existing) {
+      const point = {
+        time: timeFormatted,
+        distance: distNorm,
+        force: forceNorm,
+        type,
+      };
+      loggedSampleMapRef.current.set(key, point);
+      setChartData(Array.from(loggedSampleMapRef.current.values()));
+      await logSensorData(timeFormatted, distNorm, forceNorm, direction);
+    } else if (shouldReplaceForce(existing.force, forceNorm)) {
+      const updatedPoint = {
+        ...existing,
+        time: timeFormatted,
+        force: forceNorm,
+      };
+      loggedSampleMapRef.current.set(key, updatedPoint);
+      setChartData(Array.from(loggedSampleMapRef.current.values()));
+      await logSensorData(timeFormatted, distNorm, forceNorm, direction);
     }
   };
 
@@ -901,17 +945,6 @@ const ProcessMode = () => {
 
       if (result && result.success) {
         console.log("✅ Start command accepted by main process");
-        setIsProcessRunning(true);
-        setIsPaused(false);
-        setIsRetractionPaused(false);
-        setIsRetractionCompleted(false);
-        setIsHoming(false);
-
-        if (isRetractionEnabled && isRetractionActive) {
-          setSensorData((prev) => ({ ...prev, status: "RETRACTION" }));
-        } else {
-          setSensorData((prev) => ({ ...prev, status: "INSERTION" }));
-        }
 
         // Handle time adjustment for seamless graph resumption
         if (isResuming && pauseTimeRef.current) {
@@ -927,17 +960,28 @@ const ProcessMode = () => {
           pauseTimeRef.current = null;
           // Clear chart if new run
           if (!isRetractionActive) {
+            loggedSampleMapRef.current.clear();
             setChartData([]);
           }
         }
 
-        console.log("🟡 Process started/resumed, starting CSV logging...");
-        if (!isLogging) {
-          if (selectedConfig) {
-            startCsvLogging();
-          } else {
-            console.error("❌ Cannot start logging: missing config");
-          }
+        console.log("🟡 Process started/resumed, ensuring CSV logging is active...");
+        if (!isLoggingRef.current && selectedConfig) {
+          await startCsvLogging();
+        } else if (!selectedConfig) {
+          console.error("❌ Cannot start logging: missing config");
+        }
+
+        setIsProcessRunning(true);
+        setIsPaused(false);
+        setIsRetractionPaused(false);
+        setIsRetractionCompleted(false);
+        setIsHoming(false);
+
+        if (isRetractionEnabled && isRetractionActive) {
+          setSensorData((prev) => ({ ...prev, status: "RETRACTION" }));
+        } else {
+          setSensorData((prev) => ({ ...prev, status: "INSERTION" }));
         }
       } else {
         console.error("Failed to start process:", result?.message);
@@ -996,18 +1040,18 @@ const ProcessMode = () => {
       const result = await window.api.retraction();
 
       if (result && result.success) {
+        // Ensure logging is active before enabling retraction polling
+        if (!isLoggingRef.current && selectedConfig) {
+          console.log("📝 Ensuring CSV logging is active for retraction");
+          await startCsvLogging();
+        }
+
         setIsRetractionActive(true);
         setIsRetractionPaused(false);
         setIsRetractionCompleted(false);
         setIsProcessRunning(true);
         setIsPaused(false);
         setSensorData((prev) => ({ ...prev, status: "RETRACTION" }));
-
-        // Ensure logging is active
-        if (!isLogging && selectedConfig) {
-          console.log("📝 Ensuring CSV logging is active for retraction");
-          startCsvLogging();
-        }
 
         console.log("✅ Retraction started");
       } else {
@@ -1031,6 +1075,7 @@ const ProcessMode = () => {
         setIsRetractionActive(false);
         setIsRetractionPaused(false);
         setIsRetractionCompleted(false);
+        loggedSampleMapRef.current.clear();
         setChartData([]);
         setReachedCurves({});
         setSensorData((prev) => ({
@@ -1040,7 +1085,7 @@ const ProcessMode = () => {
           status: "HOMING",
         }));
 
-        stopCsvLogging();
+        await stopCsvLogging();
         console.log("Process reset");
       } else {
         console.error("Failed to reset process:", result?.message);

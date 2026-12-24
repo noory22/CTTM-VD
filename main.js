@@ -92,8 +92,16 @@ if (!isDev) {
 // ============================
 let csvStream = null;
 let csvFilePath = null;
-let lastLoggedDistance = null;
-let lastLoggedForce = null;
+let csvRows = [];
+let csvRowIndexByKey = new Map();
+let csvNeedsRewrite = false;
+let csvOperationQueue = Promise.resolve();
+
+function enqueueCsvOp(fn) {
+  const result = csvOperationQueue.then(fn);
+  csvOperationQueue = result.catch(() => {});
+  return result;
+}
 // -------------------------
 // Modbus / PLC settings - UPDATED BASED ON PYTHON CODE
 // -------------------------
@@ -381,97 +389,211 @@ async function performSafetyStop(reason) {
 // ============================
 // CSV LOGGING FUNCTIONS
 // ============================
+const RAW_CSV_HEADER =
+  "Timestamp,Distance(mm),Force(mN),Temperature,ConfigName,PathLength,ThresholdForce,InsertionStrokeLength,RetractionStrokelength,NumberOfCurves,CurveDistances,Direction";
 
-async function startCSVLogging(config) {
-  try {
-    const logsDir = path.join(app.getPath("documents"), "CTTM_Logs");
+function escapeRawCsvField(val) {
+  if (val === null || val === undefined) return "";
+  const str = String(val);
+  if (str.includes(",") || str.includes('"') || str.includes("\n") || str.includes("\r")) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
 
-    if (!fs.existsSync(logsDir)) {
-      fs.mkdirSync(logsDir, { recursive: true });
+function parseCsvLine(line) {
+  const fields = [];
+  let i = 0;
+
+  while (i <= line.length) {
+    if (i === line.length) {
+      if (line.endsWith(",")) fields.push("");
+      break;
     }
 
-    const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
-    csvFilePath = path.join(
-      logsDir,
-      `${config.configName || "Process"}_${timestamp}.csv`
-    );
+    if (line[i] === '"') {
+      let j = i + 1;
+      let parsed = "";
+      let validQuoted = false;
 
-    csvStream = fs.createWriteStream(csvFilePath, { flags: "a" });
+      while (j < line.length) {
+        if (line[j] === '"') {
+          if (j + 1 < line.length && line[j + 1] === '"') {
+            parsed += '"';
+            j += 2;
+          } else if (j + 1 === line.length || line[j + 1] === ",") {
+            validQuoted = true;
+            break;
+          } else {
+            break;
+          }
+        } else {
+          parsed += line[j];
+          j++;
+        }
+      }
 
-    // CSV HEADER
-    csvStream.write(
-      "Timestamp,Distance(mm),Force(mN),Temperature,ConfigName,PathLength,ThresholdForce,InsertionStrokeLength,RetractionStrokelength,NumberOfCurves,CurveDistances\n"
-    );
+      if (validQuoted) {
+        fields.push(parsed);
+        i = j + 2; // skip closing quote and comma (if any)
+        if (j + 1 === line.length) break;
+        continue;
+      }
+    }
 
-    lastLoggedDistance = null;
-    lastLoggedForce = null;
-
-    return { success: true, filePath: csvFilePath };
-  } catch (error) {
-    console.error("CSV start error:", error);
-    return { success: false, error: error.message };
+    const nextComma = line.indexOf(",", i);
+    if (nextComma === -1) {
+      fields.push(line.slice(i));
+      break;
+    }
+    fields.push(line.slice(i, nextComma));
+    i = nextComma + 1;
   }
+
+  return fields;
+}
+
+function normalizeCsvDirection(direction) {
+  if (typeof direction !== "string") return null;
+  const trimmed = direction.trim().toLowerCase();
+  if (trimmed === "retraction") return "Retraction";
+  if (trimmed === "insertion") return "Insertion";
+  return null;
+}
+
+async function finalizeActiveCsvStream() {
+  if (csvStream) {
+    const streamToClose = csvStream;
+    csvStream = null;
+    await new Promise((resolve) => streamToClose.end(resolve));
+  }
+
+  if (csvNeedsRewrite && csvFilePath) {
+    const fullContent = RAW_CSV_HEADER + "\n" + csvRows.map((r) => r.line).join("");
+    await fsPromises.writeFile(csvFilePath, fullContent, "utf8");
+  }
+
+  csvRows = [];
+  csvRowIndexByKey = new Map();
+  csvNeedsRewrite = false;
+  csvFilePath = null;
+}
+
+async function startCSVLogging(config) {
+  return enqueueCsvOp(async () => {
+    try {
+      await finalizeActiveCsvStream();
+
+      const logsDir = path.join(app.getPath("documents"), "CTTM_Logs");
+
+      if (!fs.existsSync(logsDir)) {
+        fs.mkdirSync(logsDir, { recursive: true });
+      }
+
+      const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+      csvFilePath = path.join(
+        logsDir,
+        `${config?.configName || "Process"}_${timestamp}.csv`
+      );
+
+      csvRows = [];
+      csvRowIndexByKey = new Map();
+      csvNeedsRewrite = false;
+
+      csvStream = fs.createWriteStream(csvFilePath, { flags: "a" });
+
+      // CSV HEADER
+      csvStream.write(RAW_CSV_HEADER + "\n");
+
+      return { success: true, filePath: csvFilePath };
+    } catch (error) {
+      console.error("CSV start error:", error);
+      return { success: false, error: error.message };
+    }
+  });
 }
 
 async function appendCSVData(data, config) {
-  try {
-    if (!csvStream) {
-      throw new Error("CSV stream not initialized");
-    }
+  return enqueueCsvOp(async () => {
+    try {
+      if (!csvStream) {
+        throw new Error("CSV stream not initialized");
+      }
 
-    const formattedDistance = Number.isFinite(Number(data.distance))
-      ? Number(data.distance).toFixed(2)
-      : data.distance;
+      const distNum = Number(data?.distance);
+      const forceNum = Number(data?.force_mN);
+      if (!Number.isFinite(distNum) || !Number.isFinite(forceNum)) {
+        return { success: true, skipped: true };
+      }
 
-    const formattedForce = Number.isFinite(Number(data.force_mN))
-      ? Number(data.force_mN).toFixed(2)
-      : data.force_mN;
+      const formattedDistance = distNum.toFixed(2);
+      const formattedForce = forceNum.toFixed(2);
+      const normalizedDist = Number(formattedDistance);
+      const normalizedForce = Number(formattedForce);
+      const direction = normalizeCsvDirection(data?.direction) || "Insertion";
+      const key = `${direction}:${formattedDistance}`;
 
-    // Skip consecutive identical points to keep CSV clean
-    if (
-      lastLoggedDistance === formattedDistance &&
-      lastLoggedForce === formattedForce
-    ) {
+      const buildRowLine = (forceStr) =>
+        [
+          new Date().toISOString(),
+          formattedDistance,
+          forceStr,
+          data?.temperature ?? 0,
+          config?.configName ?? "",
+          config?.pathlength ?? "",
+          config?.thresholdForce ?? "",
+          config?.insertionLength ?? "",
+          config?.retractionLength ?? "",
+          config?.numberOfCurves ?? "",
+          JSON.stringify(config?.curveDistances || {}),
+          direction,
+        ]
+          .map(escapeRawCsvField)
+          .join(",") + "\n";
+
+      const existingIdx = csvRowIndexByKey.get(key);
+      if (existingIdx === undefined) {
+        const rowLine = buildRowLine(formattedForce);
+        csvRowIndexByKey.set(key, csvRows.length);
+        csvRows.push({
+          key,
+          direction,
+          distance: normalizedDist,
+          force: normalizedForce,
+          formattedForce,
+          line: rowLine,
+        });
+        csvStream.write(rowLine);
+      } else {
+        const existing = csvRows[existingIdx];
+        if (
+          formattedForce !== existing.formattedForce &&
+          Math.abs(normalizedForce) >= Math.abs(existing.force)
+        ) {
+          existing.force = normalizedForce;
+          existing.formattedForce = formattedForce;
+          existing.line = buildRowLine(formattedForce);
+          csvNeedsRewrite = true;
+        }
+      }
+
       return { success: true };
+    } catch (error) {
+      console.error("CSV append error:", error);
+      return { success: false, error: error.message };
     }
-
-    lastLoggedDistance = formattedDistance;
-    lastLoggedForce = formattedForce;
-
-    const row = [
-      new Date().toISOString(),
-      formattedDistance,
-      data.force_mN,
-      data.temperature,
-      config.configName,
-      config.pathlength,
-      config.thresholdForce,
-      config.insertionLength,
-      config.retractionLength,
-      config.numberOfCurves,
-      JSON.stringify(config.curveDistances || {})
-    ].join(",") + "\n";
-
-    csvStream.write(row);
-    return { success: true };
-  } catch (error) {
-    console.error("CSV append error:", error);
-    return { success: false, error: error.message };
-  }
+  });
 }
 
 async function stopCSVLogging() {
-  try {
-    if (csvStream) {
-      csvStream.end();
-      csvStream = null;
+  return enqueueCsvOp(async () => {
+    try {
+      await finalizeActiveCsvStream();
+      return { success: true };
+    } catch (error) {
+      return { success: false, error: error.message };
     }
-    lastLoggedDistance = null;
-    lastLoggedForce = null;
-    return { success: true };
-  } catch (error) {
-    return { success: false, error: error.message };
-  }
+  });
 }
 
 async function getLogFiles() {
@@ -537,33 +659,54 @@ async function getLogFiles() {
 
 async function readLogFile(filePath) {
   try {
-    const data = await fsPromises.readFile(filePath, 'utf8');
-    const lines = data.trim().split('\n');
+    const rawContent = await fsPromises.readFile(filePath, 'utf8');
+    const data = rawContent.replace(/^\uFEFF/, '');
+    const lines = data.split(/\r?\n/).filter((line) => line.trim() !== '');
 
     if (lines.length <= 1) {
       return { success: false, error: 'Empty or invalid CSV file' };
     }
 
-    const headers = lines[0].split(',');
+    const headers = parseCsvLine(lines[0]).map((h) => h.trim());
+    const findHeaderIdx = (name, fallback) => {
+      const idx = headers.findIndex((h) => h.toLowerCase() === name.toLowerCase());
+      return idx !== -1 ? idx : fallback;
+    };
+
+    const distIdx = findHeaderIdx('Distance(mm)', 1);
+    const forceIdx = findHeaderIdx('Force(mN)', 2);
+    const tempIdx = findHeaderIdx('Temperature', 3);
+    const dirIdx = findHeaderIdx('Direction', -1);
+
     const configData = extractConfigFromCsv(data);
     const processData = [];
 
     // Skip header line
     for (let i = 1; i < lines.length; i++) {
-      if (lines[i].trim() === '') continue;
+      const values = parseCsvLine(lines[i]);
+      if (values.length <= Math.max(distIdx, forceIdx)) continue;
 
-      const values = lines[i].split(',');
-      if (values.length >= 3) {
-        let force = parseFloat(values[2]) || 0;
-        let distance = parseFloat(values[1]) || 0;
+      const force = parseFloat(values[forceIdx]);
+      const distance = parseFloat(values[distIdx]);
+      if (!Number.isFinite(distance) || !Number.isFinite(force)) continue;
 
-        processData.push({
-          time: i - 1,
-          distance: distance,
-          force: force, // Keep in mN for consistency with real-time graph
-          temperature: parseFloat(values[3]) || 0
-        });
+      const tempVal = parseFloat(values[tempIdx]);
+      let direction = null;
+      if (dirIdx !== -1) {
+        const candidateDir =
+          values.length > headers.length
+            ? values[values.length - 1]
+            : values[dirIdx];
+        direction = normalizeCsvDirection(candidateDir);
       }
+
+      processData.push({
+        time: i - 1,
+        distance: Number(distance.toFixed(2)),
+        force: Number(force.toFixed(2)), // Keep in mN for consistency with real-time graph
+        temperature: Number.isFinite(tempVal) ? tempVal : 0,
+        ...(direction ? { direction } : {}),
+      });
     }
 
     return {
@@ -580,7 +723,10 @@ async function readLogFile(filePath) {
 }
 
 function extractConfigFromCsv(csvData) {
-  const lines = csvData.split('\n');
+  const lines = csvData
+    .replace(/^\uFEFF/, '')
+    .split(/\r?\n/)
+    .filter((line) => line.trim() !== '');
 
   const config = {
     configName: 'Unknown',
@@ -594,22 +740,46 @@ function extractConfigFromCsv(csvData) {
 
   // Read configuration from first data row
   if (lines.length > 1) {
-    const firstDataRow = lines[1].split(',');
+    const headers = parseCsvLine(lines[0]).map((h) => h.trim());
+    const firstDataRow = parseCsvLine(lines[1]);
+
+    const findCol = (name, fallback) => {
+      const idx = headers.findIndex((h) => h.toLowerCase() === name.toLowerCase());
+      return idx !== -1 ? idx : fallback;
+    };
+
+    const nameIdx = findCol('ConfigName', 4);
+    const pathIdx = findCol('PathLength', 5);
+    const forceIdx = findCol('ThresholdForce', 6);
+    const insIdx = findCol('InsertionStrokeLength', 7);
+    const retIdx = findCol('RetractionStrokelength', 8);
+    const curvesCountIdx = findCol('NumberOfCurves', 9);
+    const curveDistancesIdx = findCol('CurveDistances', 10);
+    const dirIdx = findCol('Direction', -1);
 
     // Ensure row has enough columns
     if (firstDataRow.length >= 10) {
-      config.configName = firstDataRow[4] || 'Unknown';
-      config.pathlength = firstDataRow[5] || '--';
-      config.thresholdForce = firstDataRow[6] || '--';
-      config.insertionLength = firstDataRow[7] || '--';
-      config.retractionLength = firstDataRow[8] || '--';
-      config.numberOfCurves = firstDataRow[9] || '--';
+      config.configName = firstDataRow[nameIdx] || 'Unknown';
+      config.pathlength = firstDataRow[pathIdx] || '--';
+      config.thresholdForce = firstDataRow[forceIdx] || '--';
+      config.insertionLength = firstDataRow[insIdx] || '--';
+      config.retractionLength = firstDataRow[retIdx] || '--';
+      config.numberOfCurves = firstDataRow[curvesCountIdx] || '--';
 
-      // Parse curve distances - CurveDistances is from index 9 onwards
+      // Parse curve distances
       try {
-        if (firstDataRow.length >= 10) {
-          // Join parts from index 10 onwards to handle JSON strings with commas
-          let curveDistancesStr = firstDataRow.slice(10).join(',').trim();
+        if (firstDataRow.length > curveDistancesIdx) {
+          let curveDistancesStr;
+          if (firstDataRow.length <= headers.length) {
+            curveDistancesStr = (firstDataRow[curveDistancesIdx] || '').trim();
+          } else {
+            // Fallback for legacy rows with unquoted commas inside CurveDistances JSON
+            const endSlice =
+              dirIdx !== -1 && normalizeCsvDirection(firstDataRow[firstDataRow.length - 1])
+                ? firstDataRow.length - 1
+                : firstDataRow.length;
+            curveDistancesStr = firstDataRow.slice(curveDistancesIdx, endSlice).join(',').trim();
+          }
 
           // Handle potential issues with surrounding quotes or escapes
           if (curveDistancesStr.startsWith('"') && curveDistancesStr.endsWith('"')) {
@@ -618,7 +788,9 @@ function extractConfigFromCsv(csvData) {
 
           curveDistancesStr = curveDistancesStr.replace(/""/g, '"').replace(/\\"/g, '"');
 
-          config.curveDistances = JSON.parse(curveDistancesStr);
+          if (curveDistancesStr) {
+            config.curveDistances = JSON.parse(curveDistancesStr);
+          }
         }
       } catch (e) {
         console.log('Could not parse curve distances:', e.message);
